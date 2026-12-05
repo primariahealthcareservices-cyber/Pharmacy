@@ -1,4 +1,3 @@
-from datetime import datetime
 from flask import Blueprint, request, jsonify
 from sqlalchemy import or_
 from extensions import db
@@ -115,14 +114,14 @@ def _to_base_units(entry_qty, entry_unit, m, entry_qty_box=0):
     """
     qty = _to_int(entry_qty, 0)
     box_qty = _to_int(entry_qty_box, 0)
-    
-    # 🆕 SPECIAL SOAP LOGIC
+
+    # SPECIAL SOAP LOGIC
     if getattr(m, "medicine_type", None) == "Soap":
         ups = max(1, _to_int(m.units_per_strip, 1))  # "Soaps per Box"
         if qty <= 0 and box_qty <= 0:
             return 0
         return qty + (box_qty * ups)
-    
+
     # Simple unit types (Syrup, Powder, etc.)
     if getattr(m, "is_simple_unit", False):
         if qty <= 0:
@@ -135,7 +134,7 @@ def _to_base_units(entry_qty, entry_unit, m, entry_qty_box=0):
     ups = max(1, _to_int(m.units_per_strip, 1))
     spb = max(1, _to_int(m.strips_per_box, 1))
     unit = _norm_unit(entry_unit)
-    
+
     if unit == "box":
         return qty * spb * ups
     if unit == "strip":
@@ -154,7 +153,7 @@ def _make_batch(m, d):
 
     entry_qty = _to_int(entry_qty, 0)
     entry_qty_box = _to_int(entry_qty_box, 0)
-    
+
     base_qty = _to_base_units(entry_qty, entry_unit, m, entry_qty_box)
     if base_qty <= 0:
         return None
@@ -206,7 +205,7 @@ def _apply_simple_type_defaults(clean):
         if mtype != "Soap":
             clean["units_per_strip"] = 1
         clean["strips_per_box"] = 1
-        
+
         bu = clean.get("base_unit")
         if not bu or bu in ("tablet", "capsule", "strip", "box"):
             clean["base_unit"] = default_unit_for_type(mtype)
@@ -216,12 +215,19 @@ def _apply_simple_type_defaults(clean):
 @medicines_bp.get("")
 @role_required()
 def list_medicines():
+    # Get search value
     q = (request.args.get("q") or "").strip()
+
+    # Start medicine query
     query = Medicine.query
 
+    # Search medicines
     if q:
         like = f"%{q}%"
-        query = query.outerjoin(Manufacturer, Medicine.manufacturer_id == Manufacturer.id)
+        query = query.outerjoin(
+            Manufacturer,
+            Medicine.manufacturer_id == Manufacturer.id
+        )
         query = query.filter(or_(
             Medicine.name.like(like),
             Medicine.generic_name.like(like),
@@ -231,18 +237,47 @@ def list_medicines():
             Manufacturer.name.like(like),
         ))
 
+    # Category filter
     if request.args.get("category_id"):
-        query = query.filter(Medicine.category_id == int(request.args["category_id"]))
+        query = query.filter(
+            Medicine.category_id == int(request.args["category_id"])
+        )
+
+    # Manufacturer filter
     if request.args.get("manufacturer_id"):
-        query = query.filter(Medicine.manufacturer_id == int(request.args["manufacturer_id"]))
+        query = query.filter(
+            Medicine.manufacturer_id == int(request.args["manufacturer_id"])
+        )
+
+    # Medicine type filter
+    mtype = (request.args.get("medicine_type") or "").strip()
+    if mtype:
+        query = query.filter(Medicine.medicine_type.ilike(mtype))
+
+    # Active medicines filter
     if request.args.get("active_only") == "1":
         query = query.filter(Medicine.is_active.is_(True))
 
-    items = query.order_by(Medicine.name).limit(1000).all()
+    # Order medicines by name
+    items_query = query.order_by(Medicine.name)
+
+    # Normal listing: maximum 1000 records
+    # Excel export: fetch all matching records
+    if request.args.get("export_all") != "1":
+        items_query = items_query.limit(1000)
+
+    # Fetch medicines
+    items = items_query.all()
+
+    # Convert to dictionary
     data = [m.to_dict() for m in items]
+
+    # Low stock filter
     if request.args.get("low_stock") == "1":
         data = [d for d in data if d["low_stock"]]
+
     return jsonify(data)
+
 
 
 # ───── CREATE ─────
@@ -250,7 +285,6 @@ def list_medicines():
 @role_required("super_admin", "admin", "inventory_manager")
 def create_medicine():
     d = request.get_json(silent=True) or {}
-    print("[/api/medicines POST] payload =", d)
 
     if not d.get("name"):
         return jsonify({"message": "name is required"}), 400
@@ -311,7 +345,6 @@ def update_medicine(mid):
     m = Medicine.query.get_or_404(mid)
     old = m.to_dict(False)
     d = request.get_json(silent=True) or {}
-    print(f"[/api/medicines PUT {mid}] payload =", d)
 
     clean = _coerce(d)
 
@@ -408,7 +441,6 @@ def update_batch(mid, bid):
     b = Batch.query.filter_by(id=bid, medicine_id=m.id).first_or_404()
     d = request.get_json(silent=True) or {}
 
-    # 🆕 Handle Soap-specific updates where entry_qty_box is provided
     if m.medicine_type == "Soap" and ("entry_qty" in d or "entry_qty_box" in d):
         new_qty = _to_int(d.get("entry_qty", 0), 0)
         new_box_qty = _to_int(d.get("entry_qty_box", 0), 0)
@@ -420,7 +452,7 @@ def update_batch(mid, bid):
         b.initial_qty = new_base
         b.entry_qty = new_qty + new_box_qty
         b.entry_unit = "base"
-        
+
     elif "entry_qty" in d or "entry_unit" in d:
         new_unit = _norm_unit(d.get("entry_unit") or b.entry_unit)
         new_entry = _to_int(d.get("entry_qty", b.entry_qty), 0)

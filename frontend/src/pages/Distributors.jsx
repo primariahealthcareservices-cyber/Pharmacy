@@ -62,10 +62,38 @@ function DistributorLedger() {
     }
   };
 
+  // Loads summary, then fills in Cost/unit (from Medicines page → cost_price)
   const viewDetail = async (r) => {
     try {
       const { data } = await api.get(`/payments/distributors/${r.distributor_id}/summary`);
-      setDetail(data);
+
+      // Build cost lookup from the Medicines page (source of truth for Cost/unit)
+      const costById = {};
+      const costBySku = {};
+      try {
+        const { data: meds } = await api.get("/medicines");
+        (meds || []).forEach((m) => {
+          const cp = m.cost_price;
+          if (m.id != null) costById[m.id] = cp;
+          if (m.medicine_id != null) costById[m.medicine_id] = cp;
+          if (m.sku) costBySku[m.sku] = cp;
+        });
+      } catch (e) {
+        console.error("Medicines cost lookup failed:", e.response?.data || e.message);
+      }
+
+      const medicines = (data.medicines || []).map((m) => {
+        const key = m.id ?? m.medicine_id;
+        const cost_unit =
+          m.cost_unit ??
+          m.cost_price ??
+          costById[key] ??
+          costBySku[m.sku] ??
+          0;
+        return { ...m, cost_unit };
+      });
+
+      setDetail({ ...data, medicines });
       setDetailOpen(true);
     } catch (err) {
       console.error("Detail load failed:", err.response?.data || err.message);
@@ -241,6 +269,15 @@ function DistributorLedger() {
                   { key: "sku", label: "SKU" },
                   { key: "stock", label: "Stock" },
                   { key: "selling_price", label: "Sell/unit", render: (r) => money(r.selling_price) },
+                  // 👇 THIS IS THE COLUMN YOU WANT 👇
+                  {
+                    key: "cost_unit",
+                    label: "Cost/unit",
+                    render: (r) =>
+                      r.cost_unit === null || r.cost_unit === undefined || r.cost_unit === ""
+                        ? "—"
+                        : money(r.cost_unit),
+                  },
                   { key: "total_cost", label: "Total Cost", render: (r) => money(r.total_cost) },
                 ]}
               />

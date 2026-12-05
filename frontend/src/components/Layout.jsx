@@ -1,14 +1,23 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
+// ⚠️ Must match the role value stored for your pharmacist user exactly
+export const PHARMACIST_ROLE = "pharmacist";
+
+// Pages the pharmacist may open
+export const PHARMACIST_PATHS = [
+  "/", "/pos", "/sales", "/medicines", "/customers", "/payments",
+];
+
 const NAV = [
   { to: "/", label: "Dashboard", icon: "📊" },
   { to: "/pos", label: "POS / Billing", icon: "🧾" },
   { to: "/sales", label: "Sales", icon: "💰" },
-  { to: "/purchases", label: "Purchases", icon: "📦" },
+  // HIDDEN: Purchases menu item (uncomment to restore)
+  // { to: "/purchases", label: "Purchases", icon: "📦" },
   { to: "/inventory", label: "Inventory", icon: "🏷️" },
   { to: "/medicines", label: "Medicines", icon: "💊" },
-  { to: "/reference-medicines", label: "Reference Medicine", icon: "📘" },   // ← NEW
+  { to: "/reference-medicines", label: "Reference Medicine", icon: "📘" },
   { to: "/manufacturers", label: "Distributors", icon: "🏭" },
   { to: "/vendors", label: "Vendors", icon: "🚚" },
   { to: "/customers", label: "Customers", icon: "👥" },
@@ -22,6 +31,15 @@ export default function Layout() {
   const { user, logout, hasRole } = useAuth();
   const navigate = useNavigate();
 
+  const isPharmacist = user?.role === PHARMACIST_ROLE;
+
+  const visibleNav = NAV.filter((n) => {
+    // Pharmacist: only the allowed pages
+    if (isPharmacist) return PHARMACIST_PATHS.includes(n.to);
+    // Everyone else: existing role rules
+    return !n.roles || hasRole(...n.roles);
+  });
+
   return (
     <div className="flex h-screen bg-slate-50">
       {/* ── Sidebar ── */}
@@ -33,15 +51,11 @@ export default function Layout() {
             alt="Primaria Health Care"
             className="h-16 w-auto object-contain mb-3"
           />
-          {/* <p className="text-xs text-slate-600 font-medium">{user?.name}</p>
-          <p className="text-[10px] uppercase tracking-wide text-slate-400">
-            {user?.role}
-          </p> */}
         </div>
 
         {/* Nav */}
         <nav className="flex-1 overflow-y-auto py-2">
-          {NAV.filter((n) => !n.roles || hasRole(...n.roles)).map((n) => (
+          {visibleNav.map((n) => (
             <NavLink
               key={n.to}
               to={n.to}

@@ -3,7 +3,6 @@ import api, { money } from "../api/client";
 import { Card, Table, Badge, Button, Modal, Input, Select, Field, Stat } from "../components/ui";
 
 /* ─────────── Expiry bucket labels ─────────── */
-/* Maps backend bucket keys → human-friendly label */
 const EXPIRY_LABELS = {
   "expired": "Expired",
   "0_30":    "0 – 1 Month",
@@ -12,7 +11,6 @@ const EXPIRY_LABELS = {
   "91_180":  "3 – 6 Months",
   "181_365": "6 – 12 Months",
   "365_plus":"1+ Year",
-  // Extra safety if backend uses different keys
   "0-30": "0 – 1 Month",
   "31-60": "1 – 2 Months",
   "61-90": "2 – 3 Months",
@@ -27,7 +25,6 @@ function expiryLabel(key) {
   return EXPIRY_LABELS[k] || EXPIRY_LABELS[key] || key.replace(/_/g, " – ");
 }
 
-/* Tone by bucket */
 function expiryTone(key) {
   const k = String(key || "").toLowerCase();
   if (k === "expired") return "red";
@@ -36,6 +33,19 @@ function expiryTone(key) {
   if (k === "61_90" || k === "61-90") return "slate";
   return "green";
 }
+
+const prettyDate = (s) => {
+  if (!s) return "";
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-IN", {
+    day: "2-digit", month: "short", year: "numeric",
+  });
+};
+
+const DATE_FIELDS = [
+  { value: "exp_date", label: "Expiry Date" },
+  { value: "created_at", label: "Date Added" },
+];
 
 export default function Inventory() {
   const [tab, setTab] = useState("stock");
@@ -46,28 +56,43 @@ export default function Inventory() {
   const [valuation, setValuation] = useState(null);
   const [q, setQ] = useState("");
 
+  const [dateField, setDateField] = useState("exp_date");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
   const [adjust, setAdjust] = useState(null);
   const [adjQty, setAdjQty] = useState(0);
   const [adjReason, setAdjReason] = useState("count_error");
   const [adjNotes, setAdjNotes] = useState("");
 
-  const loadAll = async () => {
-    const [s, e, l, v] = await Promise.all([
-      api.get("/inventory/stock", { params: { q } }),
-      api.get("/inventory/expiry"),
-      api.get("/inventory/low-stock"),
-      api.get("/inventory/valuation"),
-    ]);
-    setStock(s.data);
-    setExpiry(e.data);
-    setLow(l.data);
-    setValuation(v.data);
+  const dateActive = !!(dateFrom || dateTo);
 
-    const b = await api.get("/inventory/batches");
-    setBatches(b.data);
+  const loadAll = async () => {
+    const dateParams = {
+      date_field: dateActive ? dateField : undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
+    };
+
+    try {
+      const [s, e, l, v, b] = await Promise.all([
+        api.get("/inventory/stock", { params: { q, ...dateParams } }),
+        api.get("/inventory/expiry", { params: dateParams }),
+        api.get("/inventory/low-stock"),
+        api.get("/inventory/valuation", { params: dateParams }),
+        api.get("/inventory/batches", { params: dateParams }),
+      ]);
+      setStock(s.data);
+      setExpiry(e.data);
+      setLow(l.data);
+      setValuation(v.data);
+      setBatches(b.data);
+    } catch (err) {
+      console.error("Load inventory failed:", err.response?.data || err.message);
+    }
   };
 
-  useEffect(() => { loadAll(); /* eslint-disable-next-line */ }, [q]);
+  useEffect(() => { loadAll(); /* eslint-disable-next-line */ }, [q, dateField, dateFrom, dateTo]);
 
   const doAdjust = async () => {
     await api.post("/inventory/adjust", {
@@ -82,6 +107,8 @@ export default function Inventory() {
     loadAll();
   };
 
+  const clearDates = () => { setDateFrom(""); setDateTo(""); };
+
   const tabs = [
     { key: "stock", label: "Stock" },
     { key: "batches", label: "Batches" },
@@ -89,10 +116,8 @@ export default function Inventory() {
     { key: "low", label: "Low Stock" },
   ];
 
-  /* ✅ Sort expiry buckets in a logical order */
   const EXPIRY_ORDER = [
     "expired", "0_30", "31_60", "61_90", "91_180", "181_365", "365_plus",
-    // Also handle dash variants
     "expired", "0-30", "31-60", "61-90", "91-180", "181-365", "365+",
   ];
 
@@ -104,14 +129,19 @@ export default function Inventory() {
       })
     : [];
 
+  const fieldLabel = DATE_FIELDS.find((f) => f.value === dateField)?.label;
+
   return (
     <div>
       <h1 className="text-2xl font-bold mb-5">Inventory</h1>
 
       {valuation && (
-        <div className="grid grid-cols-4 gap-4 mb-4">
+        /* 🆕 CHANGED grid-cols to 5 and added Selling Price Card */
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
           <Stat label="Stock Value (Cost)" value={money(valuation.cost_value)} tone="slate" />
           <Stat label="Stock Value (MRP)" value={money(valuation.mrp_value)} tone="blue" />
+          {/* NEW CARD BELOW */}
+          <Stat label="Selling Price" value={money(valuation.selling_value)} tone="amber" />
           <Stat label="Potential Margin" value={money(valuation.potential_margin)} tone="green" />
           <Stat label="Active Batches" value={valuation.batches} tone="violet" />
         </div>
@@ -127,6 +157,55 @@ export default function Inventory() {
           </button>
         ))}
       </div>
+
+      {tab !== "low" && (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-[150px]">
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                Filter by
+              </label>
+              <Select value={dateField} onChange={(e) => setDateField(e.target.value)}>
+                {DATE_FIELDS.map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                From
+              </label>
+              <Input type="date" value={dateFrom} max={dateTo || undefined}
+                     onChange={(e) => setDateFrom(e.target.value)} />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                To
+              </label>
+              <Input type="date" value={dateTo} min={dateFrom || undefined}
+                     onChange={(e) => setDateTo(e.target.value)} />
+            </div>
+
+            {dateActive && (
+              <button type="button" onClick={clearDates}
+                      className="text-xs font-semibold text-slate-500 hover:text-red-600 pb-2">
+                ✕ Clear dates
+              </button>
+            )}
+          </div>
+
+          {dateActive && (
+            <p className="text-xs text-emerald-700 mt-3">
+              Showing batches by <b>{fieldLabel}</b>
+              {dateFrom && <> from <b>{prettyDate(dateFrom)}</b></>}
+              {dateTo && <> to <b>{prettyDate(dateTo)}</b></>}
+              . Stock value cards above reflect this range.
+            </p>
+          )}
+        </Card>
+      )}
 
       {tab === "stock" && (
         <Card>
@@ -144,6 +223,13 @@ export default function Inventory() {
                   {r.stock} {r.base_unit}{r.stock === 1 ? "" : "s"}
                 </Badge>
               )},
+              ...(dateActive ? [{
+                key: "filtered_qty", label: "In Date Range", render: (r) => (
+                  <Badge tone="blue">
+                    {r.filtered_qty} {r.base_unit}{r.filtered_qty === 1 ? "" : "s"}
+                  </Badge>
+                ),
+              }] : []),
               { key: "reorder_level", label: "Reorder Lvl" },
               { key: "stock_value", label: "Stock Value", render: (r) => money(r.stock_value) },
               { key: "batches", label: "Batches", render: (r) => r.batches.length },
@@ -159,6 +245,8 @@ export default function Inventory() {
             columns={[
               { key: "medicine_name", label: "Medicine" },
               { key: "batch_no", label: "Batch" },
+              { key: "created_at", label: "Added On", render: (r) =>
+                r.created_at ? prettyDate(r.created_at.slice(0, 10)) : "—" },
               { key: "exp_date", label: "Expiry", render: (r) => {
                 const d = r.exp_date
                   ? Math.ceil((new Date(r.exp_date) - new Date()) / 86400000)
@@ -191,7 +279,6 @@ export default function Inventory() {
 
       {tab === "expiry" && expiry && (
         <div className="space-y-4">
-          {/* ✅ Stats row with month/year labels */}
           <div className="grid grid-cols-3 md:grid-cols-6 gap-3">
             {sortedExpiryEntries.map(([k, v]) => (
               <Stat
@@ -203,7 +290,6 @@ export default function Inventory() {
             ))}
           </div>
 
-          {/* ✅ Bucket cards with month/year labels */}
           {Object.entries(expiry.buckets).map(([key, list]) =>
             list.length > 0 && (
               <Card key={key}
@@ -226,6 +312,14 @@ export default function Inventory() {
                 />
               </Card>
             )
+          )}
+
+          {dateActive && Object.values(expiry.buckets).every((l) => l.length === 0) && (
+            <Card>
+              <p className="text-sm text-slate-500">
+                No batches found in the selected date range.
+              </p>
+            </Card>
           )}
         </div>
       )}

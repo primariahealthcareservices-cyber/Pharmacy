@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import * as XLSX from "xlsx";
 import api, { money } from "../api/client";
 import { Card, Modal, Button, Input, Select, Field, Table, Badge } from "../components/ui";
 
@@ -8,7 +9,7 @@ const EMPTY = {
   pack_type: "", description: "", hsn_code: "", is_prescription: false,
 
   base_unit: "tablet",
-  units_per_strip: 10, // Used for "Soaps per Box" when type is Soap
+  units_per_strip: 10,
   strips_per_box: 10,
 
   gst_rate: 12, mrp: 0, cost_price: 0, selling_price: 0,
@@ -17,7 +18,7 @@ const EMPTY = {
   rack_location: "", barcode: "", sku: "", is_active: true,
 
   init_qty: 0,
-  init_qty_box: 0, // 🆕 New field specifically for Soap boxes
+  init_qty_box: 0,
   init_entry_unit: "tablet",
   init_batch_no: "",
   init_mfg_date: "",
@@ -72,12 +73,12 @@ function toBaseQty(entryQty, entryUnit, ups, spb, simple = false, isSoap = false
   const bq = Math.floor(Number(boxQty)) || 0;
   const u = Math.max(1, Math.floor(Number(ups)) || 1);
   const s = Math.max(1, Math.floor(Number(spb)) || 1);
-  
+
   if (simple) {
-    if (isSoap) return q + (bq * u); // Soap: Loose soaps + (Boxes * Soaps per Box)
+    if (isSoap) return q + (bq * u);
     return q;
   }
-  
+
   if (q <= 0) return 0;
   if (entryUnit === "box") return q * s * u;
   if (entryUnit === "strip") return q * u;
@@ -89,6 +90,7 @@ export default function Medicines() {
   const [manufacturers, setManufacturers] = useState([]);
   const [q, setQ] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
+  const [typeFilter, setTypeFilter] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
@@ -98,11 +100,16 @@ export default function Medicines() {
   const [addedCount, setAddedCount] = useState(0);
   const [deleting, setDeleting] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const [exporting, setExporting] = useState(false);
 
   const load = async () => {
     try {
       const { data } = await api.get("/medicines", {
-        params: { q, low_stock: lowOnly ? 1 : 0 },
+        params: {
+          q,
+          low_stock: lowOnly ? 1 : 0,
+          medicine_type: typeFilter || undefined,
+        },
       });
       setRows(data);
     } catch (err) {
@@ -110,7 +117,56 @@ export default function Medicines() {
     }
   };
 
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [q, lowOnly]);
+  // Export the complete medicine catalogue, independent of the current page filters.
+  const exportMedicines = async () => {
+    setExporting(true);
+    try {
+      const { data } = await api.get("/medicines", {
+        params: { export_all: 1 },
+      });
+
+      if (!Array.isArray(data) || data.length === 0) {
+        alert("There are no medicines to export.");
+        return;
+      }
+
+      // Include every field returned by Medicine.to_dict(), including fields
+      // that are not currently displayed in the table.
+      const allKeys = [...new Set(data.flatMap((medicine) => Object.keys(medicine)))];
+      const exportRows = data.map((medicine) => {
+        const row = {};
+        allKeys.forEach((key) => {
+          const value = medicine[key];
+          const heading = key
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (letter) => letter.toUpperCase());
+          row[heading] =
+            value === null || value === undefined
+              ? ""
+              : typeof value === "object"
+                ? JSON.stringify(value)
+                : value;
+        });
+        return row;
+      });
+
+      const worksheet = XLSX.utils.json_to_sheet(exportRows);
+      worksheet["!cols"] = allKeys.map((key) => ({
+        wch: Math.min(Math.max(key.length + 4, 14), 32),
+      }));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Medicines");
+      const date = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(workbook, `Medicines_Export_${date}.xlsx`);
+    } catch (err) {
+      console.error("Export medicines failed:", err.response?.data || err.message);
+      alert(err.response?.data?.message || "Unable to export medicines. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [q, lowOnly, typeFilter]);
 
   useEffect(() => {
     api.get("/manufacturers").then((r) => setManufacturers(r.data)).catch(() => {});
@@ -201,16 +257,14 @@ export default function Medicines() {
         setEditBatchId(primary.id);
         setOtherBatches(data.slice(1));
         const hasEntry = !!primary.entry_qty;
-        
-        // 🆕 If it's a soap and was entered as boxes, pre-fill the box field
+
         let initQty = hasEntry ? primary.entry_qty : primary.qty || 0;
         let initQtyBox = 0;
         if (clean.medicine_type === "Soap" && hasEntry && primary.entry_unit === "box") {
           initQtyBox = primary.entry_qty;
           initQty = 0;
         } else if (clean.medicine_type === "Soap" && !hasEntry) {
-           // If opening from existing stock, just put it in loose soaps
-           initQty = primary.qty || 0;
+          initQty = primary.qty || 0;
         }
 
         setForm((prev) => ({
@@ -281,11 +335,9 @@ export default function Medicines() {
 
   const buildBatchPayload = () => ({
     batch_no: form.init_batch_no?.trim() || "OPENING",
-    entry_qty: form.medicine_type === "Soap" ? (Math.floor(Number(form.init_qty)) || 0) : (Math.floor(Number(form.init_qty)) || 0),
-    entry_qty_box: form.medicine_type === "Soap" ? (Math.floor(Number(form.init_qty_box)) || 0) : 0, // 🆕 Send box qty
-    entry_unit: isSimpleType(form.medicine_type)
-      ? (form.medicine_type === "Soap" ? "base" : "base")
-      : (form.init_entry_unit || "base"),
+    entry_qty: Math.floor(Number(form.init_qty)) || 0,
+    entry_qty_box: form.medicine_type === "Soap" ? (Math.floor(Number(form.init_qty_box)) || 0) : 0,
+    entry_unit: isSimpleType(form.medicine_type) ? "base" : (form.init_entry_unit || "base"),
     mfg_date: form.init_mfg_date || null,
     exp_date: form.init_exp_date || null,
     cost_price: Number(form.init_cost_price) || Number(form.cost_price) || 0,
@@ -302,7 +354,7 @@ export default function Medicines() {
     const boxQtyVal = Math.floor(Number(form.init_qty_box)) || 0;
 
     if (qtyVal < 0 || boxQtyVal < 0) { setError("Quantity cannot be negative."); return null; }
-    
+
     if (simple) {
       if (form.medicine_type === "Soap" && boxQtyVal > 0 && upsVal < 1) {
         setError("Soaps per Box must be at least 1.");
@@ -310,7 +362,7 @@ export default function Medicines() {
       }
       return qtyVal;
     }
-    
+
     if (form.init_entry_unit === "strip" && qtyVal > 0 && upsVal < 1) {
       setError(`${plural(form.base_unit, 2)} per Strip must be at least 1.`);
       return null;
@@ -396,7 +448,7 @@ export default function Medicines() {
   const spb = Math.max(1, Math.floor(Number(form.strips_per_box)) || 1);
   const entryQty = Math.floor(Number(form.init_qty)) || 0;
   const entryBoxQty = Math.floor(Number(form.init_qty_box)) || 0;
-  
+
   const totalBase = toBaseQty(
     entryQty,
     form.init_entry_unit,
@@ -417,16 +469,58 @@ export default function Medicines() {
     <div>
       <div className="flex items-center justify-between mb-5">
         <h1 className="text-2xl font-bold">Medicines</h1>
-        <Button onClick={openCreate}>+ New Medicine</Button>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={exportMedicines}
+            disabled={exporting}
+          >
+            {exporting ? "Exporting..." : "↓ Export Excel"}
+          </Button>
+          <Button onClick={openCreate}>+ New Medicine</Button>
+        </div>
       </div>
 
       <Card>
         <div className="flex flex-wrap gap-3 mb-3 items-center">
-          <Input placeholder="Search name / generic / barcode..."
-                 value={q} onChange={(e) => setQ(e.target.value)} className="max-w-md" />
+          <Input
+            placeholder="Search name / generic / barcode..."
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            className="max-w-md"
+          />
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase text-slate-500">Type</span>
+            <Select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              className="min-w-[160px]"
+            >
+              <option value="">All Types</option>
+              {MEDICINE_TYPES.map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </Select>
+            {typeFilter && (
+              <button
+                type="button"
+                onClick={() => setTypeFilter("")}
+                className="text-xs text-slate-500 hover:text-red-600 font-semibold"
+                title="Clear type filter"
+              >
+                ✕ Clear
+              </button>
+            )}
+          </div>
+
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={lowOnly}
-                   onChange={(e) => setLowOnly(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={lowOnly}
+              onChange={(e) => setLowOnly(e.target.checked)}
+            />
             Low stock only
           </label>
         </div>
@@ -440,6 +534,7 @@ export default function Medicines() {
                 <div className="text-xs text-slate-400">{r.generic_name || "—"}</div>
               </div>
             )},
+            { key: "medicine_type", label: "Type" },
             { key: "category_name", label: "Category" },
             { key: "manufacturer_name", label: "Distributor" },
             { key: "pack", label: "Pack", render: (r) => {
@@ -596,7 +691,6 @@ export default function Medicines() {
             </p>
           </div>
 
-          {/* 🆕 Simple unit types (Syrup / Powder / …) EXCEPT Soap: single qty field */}
           {simpleType && !isSoap && (
             <>
               <Field label={`No. of ${plural(form.base_unit, 2)}`}>
@@ -618,7 +712,6 @@ export default function Medicines() {
             </>
           )}
 
-          {/* 🆕 Soap: Separate fields for Soaps and Boxes at the same time */}
           {isSoap && (
             <>
               <Field label={`No. of ${plural(form.base_unit, 2)}`}>
@@ -651,7 +744,6 @@ export default function Medicines() {
             </>
           )}
 
-          {/* Tablet / Capsule etc.: original strip/box flow */}
           {!simpleType && (
             <>
               <Field label="Enter stock in">
@@ -769,7 +861,7 @@ export default function Medicines() {
                       <tr key={b.id} className="border-b last:border-0">
                         <td className="py-1 font-medium">{b.batch_no}</td>
                         <td>
-                                                    {b.entry_qty || b.qty}{" "}
+                          {b.entry_qty || b.qty}{" "}
                           {b.entry_unit === "box"
                             ? "box"
                             : b.entry_unit === "strip"
@@ -809,7 +901,6 @@ export default function Medicines() {
         </form>
       </Modal>
 
-      {/* ── Delete confirmation modal ── */}
       <Modal
         open={!!confirmDelete}
         onClose={() => setConfirmDelete(null)}

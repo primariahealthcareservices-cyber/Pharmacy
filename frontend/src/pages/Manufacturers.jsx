@@ -239,8 +239,13 @@ function ManufacturerLedger() {
                 columns={[
                   { key: "name", label: "Medicine" },
                   { key: "sku", label: "SKU" },
+                  { key: "implied_qty", label: "Implied Qty", render: (r) => {
+      const cost = Number(r.cost_price);
+      return cost > 0 ? Math.round((Number(r.total_cost) || 0) / cost) : "—";
+    }},
                   { key: "stock", label: "Stock" },
                   { key: "selling_price", label: "Sell/unit", render: (r) => money(r.selling_price) },
+                  { key: "cost_price", label: "Cost/unit", render: (r) => money(r.cost_price) },  
                   { key: "total_cost", label: "Total Cost", render: (r) => money(r.total_cost) },
                 ]}
               />

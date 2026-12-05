@@ -151,7 +151,6 @@ class ReferenceMedicine(db.Model):
 
 # ────────────────────────────  MEDICINES  ────────────────────────────
 def _plural(unit, n):
-    """'tablet' → 'tablets'. Units like 'ml' keep the same form."""
     unit = unit or "unit"
     if n == 1 or unit.lower() == "ml":
         return unit
@@ -183,7 +182,6 @@ def default_unit_for_type(medicine_type):
 
 
 class Medicine(db.Model):
-    """Stock is always tracked in the smallest sellable BASE UNIT (tablet / ml / bottle / ...)."""
     __tablename__ = "medicines"
     id = db.Column(db.Integer, primary_key=True)
     sku = db.Column(db.String(60), unique=True, index=True)
@@ -677,11 +675,21 @@ class CustomerPayment(db.Model):
     customer = db.relationship("Customer", lazy=True)
 
     def to_dict(self):
-        return {"id": self.id, "customer_id": self.customer_id,
-                "customer_name": self.customer.name if self.customer else None,
-                "sale_id": self.sale_id, "amount": self.amount, "mode": self.mode,
-                "payment_date": iso(self.payment_date),
-                "reference": self.reference, "notes": self.notes}
+        ctype = (self.customer.customer_type or "").lower() if self.customer else ""
+        normalized = "online" if ctype == "online" else "walk_in"
+
+        return {
+            "id": self.id,
+            "customer_id": self.customer_id,
+            "customer_name": self.customer.name if self.customer else None,
+            "customer_type": normalized,
+            "sale_id": self.sale_id,
+            "amount": self.amount,
+            "mode": self.mode,
+            "payment_date": iso(self.payment_date),
+            "reference": self.reference,
+            "notes": self.notes,
+        }
 
 
 class VendorPayment(db.Model):
