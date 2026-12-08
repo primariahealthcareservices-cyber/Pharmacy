@@ -6,8 +6,8 @@ import { Button, Input, Field } from "../components/ui";
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState("admin@pharmacy.com");
-  const [password, setPassword] = useState("admin123");
+  const [email, setEmail] = useState("");        // ← changed
+  const [password, setPassword] = useState("");  // ← changed
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
@@ -61,6 +61,7 @@ export default function Login() {
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="Enter your email"
               required
             />
           </Field>
@@ -70,6 +71,7 @@ export default function Login() {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter your password"
               required
             />
           </Field>
@@ -86,7 +88,7 @@ export default function Login() {
         </form>
 
         <p className="text-xs text-center text-slate-400 mt-5">
-          Demo: admin@pharmacy.com / admin123
+          {/* Demo: admin@pharmacy.com / admin123 */}
         </p>
       </div>
     </div>

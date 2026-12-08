@@ -65,6 +65,11 @@ function cleanReference(ref) {
 const normType = (t) =>
   String(t || "").toLowerCase().replace(/[\s-]/g, "_") === "online" ? "online" : "walk_in";
 
+/* ─────────── GST helper ─────────── */
+// Selling price (before GST) + GST% of selling price
+const withGst = (price, gst) =>
+  Math.round((Number(price) || 0) * (1 + (Number(gst) || 0) / 100) * 100) / 100;
+
 /* ─────────── Searchable customer dropdown (only the chosen type) ─────────── */
 function CustomerPicker({ type, value, onChange }) {
   const [open, setOpen] = useState(false);
@@ -193,11 +198,17 @@ export default function POS() {
   const addToCart = (med) => {
     const batch = med.available_batches?.[0];
     if (!batch) { alert("No stock available"); return; }
+
+    // Price = Selling price (before GST) + GST% of selling price
+    const gst = Number(batch.gst_rate ?? med.gst_rate) || 0;
+    const basePrice = Number(batch.selling_price || med.selling_price) || 0;
+    const priceWithGst = batch.selling_price_with_gst ?? withGst(basePrice, gst);
+
     setCart((prev) => {
       const existing = prev.find((c) => c.batch_id === batch.id);
       if (existing) {
         return prev.map((c) =>
-          c.batch_id === batch.id ? { ...c, quantity: c.quantity + 1 } : c
+          c.batch_id === batch.id ? { ...c, quantity: Number(c.quantity) + 1 } : c
         );
       }
       return [...prev, {
@@ -211,10 +222,11 @@ export default function POS() {
         strips_per_box: med.strips_per_box,
         base_unit: med.base_unit,
         available: batch.qty,
-        selling_price: batch.selling_price || med.selling_price,
+        base_price: basePrice,              // price before GST (info only)
+        gst_rate: gst,
+        selling_price: priceWithGst,        // GST-inclusive; used for billing
         mrp: batch.mrp || med.mrp,
         cost_price: batch.cost_price || med.cost_price,
-        gst_rate: batch.gst_rate || med.gst_rate,
         hsn_code: med.hsn_code || "",
         discount_percent: 0,
         quantity: 1,
@@ -235,6 +247,7 @@ export default function POS() {
     return 1;
   };
 
+  // line total = (price incl. GST) × quantity × (1 − discount%)
   const lineCalc = (it) => {
     const factor = factorOf(it);
     const qtyBase = (Number(it.quantity) || 0) * factor;
@@ -323,7 +336,7 @@ export default function POS() {
         batch_id: it.batch_id,
         quantity: Number(it.quantity),
         unit: it.unit,
-        selling_price: Number(it.selling_price),
+        selling_price: Number(it.selling_price),   // GST-inclusive price
         discount_percent: Number(it.discount_percent) || 0,
       })),
       payments,
@@ -348,22 +361,26 @@ export default function POS() {
                  value={search} onChange={(e) => setSearch(e.target.value)} />
           {results.length > 0 && (
             <div className="mt-2 border rounded-lg max-h-72 overflow-y-auto divide-y">
-              {results.map((m) => (
-                <button key={m.id} onClick={() => addToCart(m)} type="button"
-                        className="w-full text-left px-3 py-2 hover:bg-emerald-50 text-sm flex justify-between">
-                  <span>
-                    <b>{m.name}</b>
-                    <span className="text-slate-400"> · {m.generic_name}</span>
-                    {m.available_batches.length === 0 &&
-                      <span className="text-red-500 ml-2">Out of stock</span>}
-                  </span>
-                  <span className="text-slate-500">
-                    {money(m.selling_price)}/{m.base_unit}
-                    {m.units_per_strip > 1 &&
-                      ` · ${money(m.selling_price * m.units_per_strip)}/strip`}
-                  </span>
-                </button>
-              ))}
+              {results.map((m) => {
+                const unitPrice = m.selling_price_with_gst ?? withGst(m.selling_price, m.gst_rate);
+                return (
+                  <button key={m.id} onClick={() => addToCart(m)} type="button"
+                          className="w-full text-left px-3 py-2 hover:bg-emerald-50 text-sm flex justify-between">
+                    <span>
+                      <b>{m.name}</b>
+                      <span className="text-slate-400"> · {m.generic_name}</span>
+                      {m.available_batches.length === 0 &&
+                        <span className="text-red-500 ml-2">Out of stock</span>}
+                    </span>
+                    <span className="text-slate-500">
+                      {money(unitPrice)}/{m.base_unit}
+                      {m.units_per_strip > 1 &&
+                        ` · ${money(unitPrice * m.units_per_strip)}/strip`}
+                      <span className="text-[10px] text-slate-400"> (incl. {m.gst_rate}% GST)</span>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </Card>
@@ -443,7 +460,7 @@ export default function POS() {
                     </div>
 
                     <div className="grid grid-cols-3 gap-3">
-                      <Field label={`Price / ${it.base_unit}`}>
+                      <Field label={`Price incl. GST / ${it.base_unit}`}>
                         <Input type="number" step="0.01" value={it.selling_price}
                                onChange={(e) => updateItem(i, "selling_price", e.target.value)} />
                       </Field>
@@ -458,6 +475,9 @@ export default function POS() {
                             {money((Number(it.selling_price) || 0) * (it.units_per_strip || 1))}/strip
                           </>
                         )}
+                        <div className="text-[10px] text-slate-400">
+                          Base {money(it.base_price)} + {it.gst_rate}% GST
+                        </div>
                       </div>
                     </div>
 
@@ -588,7 +608,7 @@ export default function POS() {
 
         <Card title="Summary">
           <div className="space-y-2 text-sm">
-            <div className="flex justify-between"><span>Subtotal</span><span>{money(subtotal)}</span></div>
+            <div className="flex justify-between"><span>Subtotal (incl. GST)</span><span>{money(subtotal)}</span></div>
             <div className="flex justify-between"><span>Discount</span><span>− {money(globalDiscount)}</span></div>
             <div className="flex justify-between text-xl font-bold border-t pt-2">
               <span>Total</span><span>{money(total)}</span>
@@ -799,33 +819,30 @@ function AdFooter() {
             Medicines at your doorstep · within Guntur city limits
           </div>
 
-{/* Contact Numbers */}
-<div className="mt-2 flex flex-col gap-1.5 text-[10px] leading-snug">
- 
+          {/* Contact Numbers */}
+          <div className="mt-2 flex flex-col gap-1.5 text-[10px] leading-snug">
+            {/* General Number */}
+            <div className="flex items-center gap-1">
+              <span className="font-semibold">General Number:</span>
+              <a
+                href="tel:+918121222571"
+                className="font-bold underline decoration-white/50"
+              >
+                +91 81212 22571
+              </a>
+            </div>
 
-  {/* General Number */}
-  <div className="flex items-center gap-1">
-    <span className="font-semibold">General Number:</span>
-    <a
-      href="tel:+918121222571"
-      className="font-bold underline decoration-white/50"
-    >
-      +91 81212 22571
-    </a>
-  </div>
-
-  {/* Highlighted Order Number */}
-  <div className="inline-flex items-center gap-1.5 w-fit rounded-md bg-yellow-300 px-2 py-1 text-slate-900 shadow-md">
-    <span className="font-black uppercase">📞 Order Now:</span>
-    <a
-      href="tel:+919247966505"
-      className="font-black text-[12px] underline decoration-slate-900"
-    >
-      +91 92479 66505
-    </a>
-  </div>
-</div>
-
+            {/* Highlighted Order Number */}
+            <div className="inline-flex items-center gap-1.5 w-fit rounded-md bg-yellow-300 px-2 py-1 text-slate-900 shadow-md">
+              <span className="font-black uppercase">📞 Order Now:</span>
+              <a
+                href="tel:+919247966505"
+                className="font-black text-[12px] underline decoration-slate-900"
+              >
+                +91 92479 66505
+              </a>
+            </div>
+          </div>
         </div>
 
         {/* Offer badge */}
@@ -860,6 +877,12 @@ function AdFooter() {
 /* ─────────── Invoice template ─────────── */
 function InvoiceView({ sale }) {
   const totalInWords = numberToWords(sale.total);
+
+  // Sub Total shown WITHOUT GST so that: Sub Total − Discount + Tax = Grand Total
+  // e.g. 800 − 0 + 40 = 840
+  const subTotalExGst = Math.round(
+    ((Number(sale.total) || 0) + (Number(sale.discount) || 0) - (Number(sale.tax_amount) || 0)) * 100
+  ) / 100;
 
   useEffect(() => {
     const originalTitle = document.title;
@@ -964,7 +987,7 @@ function InvoiceView({ sale }) {
               <th className="border-r border-slate-800 px-1 py-1 text-center">EXP</th>
               <th className="border-r border-slate-800 px-1 py-1 text-center">QTY</th>
               <th className="border-r border-slate-800 px-1 py-1 text-right">MRP</th>
-              <th className="border-r border-slate-800 px-1 py-1 text-right">RATE</th>
+              <th className="border-r border-slate-800 px-1 py-1 text-right">RATE (incl. GST)</th>
               <th className="border-r border-slate-800 px-1 py-1 text-right">DIS%</th>
               <th className="border-r border-slate-800 px-1 py-1 text-right">GST%</th>
               <th className="px-1 py-1 text-right">AMOUNT</th>
@@ -984,7 +1007,7 @@ function InvoiceView({ sale }) {
                 <td className="border-r border-slate-300 px-1 py-0.5 text-right">{money(it.mrp)}</td>
                 <td className="border-r border-slate-300 px-1 py-0.5 text-right">{money(it.selling_price)}</td>
                 <td className="border-r border-slate-300 px-1 py-0.5 text-right">{it.discount_percent || 0}</td>
-                <td className="border-r border-slate-300 px-1 py-0.5 text-right">{it.gst_rate || 12}</td>
+                <td className="border-r border-slate-300 px-1 py-0.5 text-right">{it.gst_rate ?? 12}</td>
                 <td className="px-1 py-0.5 text-right font-semibold">{money(it.line_total)}</td>
               </tr>
             ))}
@@ -998,9 +1021,9 @@ function InvoiceView({ sale }) {
             <div className="font-semibold">Rupees {totalInWords} Only</div>
           </div>
           <div className="col-span-5 p-2 text-[11px]">
-            <Row label="Sub Total:" value={money(sale.sub_total)} />
+            <Row label="Sub Total:" value={money(subTotalExGst)} />
             <Row label="Discount:" value={"− " + money(sale.discount)} />
-            <Row label="Tax:" value={money(sale.tax_amount)} />
+            <Row label="Tax (GST):" value={money(sale.tax_amount)} />
             <div className="flex justify-between font-bold border-t border-slate-400 mt-1 pt-1">
               <span>GRAND TOTAL:</span>
               <span>{money(sale.total)}</span>

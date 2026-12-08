@@ -3,6 +3,8 @@ import * as XLSX from "xlsx";
 import api, { money } from "../api/client";
 import { Card, Modal, Button, Input, Select, Field, Table, Badge } from "../components/ui";
 
+// NOTE: reorder_level / max_level were removed from the form. They are not
+// sent to the backend, so the backend / model defaults are kept.
 const EMPTY = {
   name: "", generic_name: "", brand_name: "", category_name: "", manufacturer_id: "",
   medicine_type: "Tablet", dosage_form: "", strength: "", composition: "",
@@ -14,7 +16,6 @@ const EMPTY = {
 
   gst_rate: 12, mrp: 0, cost_price: 0, selling_price: 0,
   wholesale_price: 0, min_selling_price: 0,
-  reorder_level: 50, max_level: 500,
   rack_location: "", barcode: "", sku: "", is_active: true,
 
   init_qty: 0,
@@ -29,7 +30,7 @@ const EMPTY = {
 };
 
 const SEND_FIELDS = Object.keys(EMPTY).filter((k) => !k.startsWith("init_"));
-const NUMERIC_INT = ["units_per_strip", "strips_per_box", "reorder_level", "max_level"];
+const NUMERIC_INT = ["units_per_strip", "strips_per_box"];
 const NUMERIC_FLOAT = [
   "gst_rate", "mrp", "cost_price", "selling_price",
   "wholesale_price", "min_selling_price",
@@ -62,6 +63,10 @@ const DEFAULT_UNIT_FOR_TYPE = {
 
 const isSimpleType = (t) => SIMPLE_UNIT_TYPES.has(t);
 const unitForType = (t) => DEFAULT_UNIT_FOR_TYPE[t] || "tablet";
+
+// Selling price + GST% of selling price
+const withGst = (price, gst) =>
+  Math.round((Number(price) || 0) * (1 + (Number(gst) || 0) / 100) * 100) / 100;
 
 const plural = (unit, n) => {
   if (unit === "ml") return unit;
@@ -130,8 +135,6 @@ export default function Medicines() {
         return;
       }
 
-      // Include every field returned by Medicine.to_dict(), including fields
-      // that are not currently displayed in the table.
       const allKeys = [...new Set(data.flatMap((medicine) => Object.keys(medicine)))];
       const exportRows = data.map((medicine) => {
         const row = {};
@@ -342,6 +345,7 @@ export default function Medicines() {
     exp_date: form.init_exp_date || null,
     cost_price: Number(form.init_cost_price) || Number(form.cost_price) || 0,
     mrp: Number(form.init_mrp) || Number(form.mrp) || 0,
+    // batch selling price is also stored BEFORE GST
     selling_price: Number(form.init_selling_price) || Number(form.selling_price) || 0,
     gst_rate: Number(form.gst_rate) || 12,
   });
@@ -465,6 +469,8 @@ export default function Medicines() {
     (m) => String(m.id) === String(form.manufacturer_id)
   )?.name;
 
+  const priceWithGst = withGst(form.selling_price, form.gst_rate);
+
   return (
     <div>
       <div className="flex items-center justify-between mb-5">
@@ -561,7 +567,16 @@ export default function Medicines() {
             )},
             { key: "cost_price", label: "Cost/unit", render: (r) => money(r.cost_price) },
             { key: "mrp", label: "MRP/unit", render: (r) => money(r.mrp) },
-            { key: "selling_price", label: "Sell/unit", render: (r) => money(r.selling_price) },
+            { key: "selling_price", label: "Sell/unit (incl. GST)", render: (r) => (
+              <div>
+                <div className="font-semibold">
+                  {money(r.selling_price_with_gst ?? withGst(r.selling_price, r.gst_rate))}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {money(r.selling_price)} + {r.gst_rate}%
+                </div>
+              </div>
+            )},
             { key: "_a", label: "", render: (r) => (
               <div className="flex items-center gap-3">
                 <button
@@ -655,24 +670,42 @@ export default function Medicines() {
               Pricing {simpleType && `(per ${form.base_unit})`}
             </p>
           </div>
-          <Field label="GST %"><Input type="number" value={form.gst_rate} onChange={set("gst_rate")} /></Field>
+          <Field label="GST %">
+            <Input type="number" step="0.01" value={form.gst_rate} onChange={set("gst_rate")} />
+          </Field>
           <Field label={`Cost Price / ${simpleType ? form.base_unit : "unit"}`}>
             <Input type="number" step="0.01" value={form.cost_price} onChange={set("cost_price")} />
           </Field>
           <Field label={`MRP / ${simpleType ? form.base_unit : "unit"}`}>
             <Input type="number" step="0.01" value={form.mrp} onChange={set("mrp")} />
           </Field>
-          <Field label={`Selling Price / ${simpleType ? form.base_unit : "unit"}`}>
+
+          <Field label={`Selling Price (before GST) / ${simpleType ? form.base_unit : "unit"}`}>
             <Input type="number" step="0.01" value={form.selling_price} onChange={set("selling_price")} />
           </Field>
+          <Field label="Selling Price incl. GST (auto)">
+            <Input
+              readOnly
+              value={priceWithGst.toFixed(2)}
+              className="bg-emerald-50 font-bold text-emerald-700"
+            />
+          </Field>
+          <div className="text-xs text-slate-500 self-end pb-2">
+            {Number(form.selling_price) || 0} + {Number(form.gst_rate) || 0}% GST
+            {" = "}
+            <b>{priceWithGst.toFixed(2)}</b>
+            {priceWithGst > Number(form.mrp) && Number(form.mrp) > 0 && (
+              <div className="text-red-600 font-semibold">⚠ Price with GST is above MRP</div>
+            )}
+          </div>
+
           <Field label="Wholesale Price">
             <Input type="number" step="0.01" value={form.wholesale_price} onChange={set("wholesale_price")} />
           </Field>
           <Field label="Min Selling Price">
             <Input type="number" step="0.01" value={form.min_selling_price} onChange={set("min_selling_price")} />
           </Field>
-          <Field label="Reorder Level"><Input type="number" value={form.reorder_level} onChange={set("reorder_level")} /></Field>
-          <Field label="Max Level"><Input type="number" value={form.max_level} onChange={set("max_level")} /></Field>
+          <div></div>
 
           <label className="col-span-3 flex items-center gap-2 text-sm">
             <input type="checkbox" checked={form.is_prescription}
@@ -833,7 +866,7 @@ export default function Medicines() {
                    onChange={set("init_mrp")}
                    placeholder={String(form.mrp || 0)} />
           </Field>
-          <Field label={`Batch Selling Price${simpleType ? ` / ${form.base_unit}` : ""}`}>
+          <Field label={`Batch Selling Price (before GST)${simpleType ? ` / ${form.base_unit}` : ""}`}>
             <Input type="number" step="0.01" value={form.init_selling_price}
                    onChange={set("init_selling_price")}
                    placeholder={String(form.selling_price || 0)} />

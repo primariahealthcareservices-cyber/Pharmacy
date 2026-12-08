@@ -99,6 +99,29 @@ def _ensure_category(data):
     return cat.id
 
 
+# ─────────── GST PRICE HELPERS ───────────
+# selling_price is stored WITHOUT GST (the original price of the product).
+# Price shown/billed to the customer = selling_price + GST% of selling_price.
+def _gst_price(price, gst):
+    return round(float(price or 0) * (1 + float(gst or 0) / 100), 2)
+
+
+def _med_dict(m, *args):
+    d = m.to_dict(*args)
+    d["selling_price_with_gst"] = _gst_price(d.get("selling_price"), d.get("gst_rate"))
+    return d
+
+
+def _batch_dict(b, m):
+    bd = b.to_dict()
+    gst = bd.get("gst_rate")
+    if gst is None:
+        gst = m.gst_rate
+    base = bd.get("selling_price") or m.selling_price
+    bd["selling_price_with_gst"] = _gst_price(base, gst)
+    return bd
+
+
 # ─────────── PACKAGING → BASE UNIT CONVERSION ───────────
 def _norm_unit(u):
     u = (u or "base").strip().lower()
@@ -215,13 +238,9 @@ def _apply_simple_type_defaults(clean):
 @medicines_bp.get("")
 @role_required()
 def list_medicines():
-    # Get search value
     q = (request.args.get("q") or "").strip()
-
-    # Start medicine query
     query = Medicine.query
 
-    # Search medicines
     if q:
         like = f"%{q}%"
         query = query.outerjoin(
@@ -237,47 +256,36 @@ def list_medicines():
             Manufacturer.name.like(like),
         ))
 
-    # Category filter
     if request.args.get("category_id"):
         query = query.filter(
             Medicine.category_id == int(request.args["category_id"])
         )
 
-    # Manufacturer filter
     if request.args.get("manufacturer_id"):
         query = query.filter(
             Medicine.manufacturer_id == int(request.args["manufacturer_id"])
         )
 
-    # Medicine type filter
     mtype = (request.args.get("medicine_type") or "").strip()
     if mtype:
         query = query.filter(Medicine.medicine_type.ilike(mtype))
 
-    # Active medicines filter
     if request.args.get("active_only") == "1":
         query = query.filter(Medicine.is_active.is_(True))
 
-    # Order medicines by name
     items_query = query.order_by(Medicine.name)
 
-    # Normal listing: maximum 1000 records
-    # Excel export: fetch all matching records
+    # Normal listing: maximum 1000 records. Excel export: all matching records.
     if request.args.get("export_all") != "1":
         items_query = items_query.limit(1000)
 
-    # Fetch medicines
     items = items_query.all()
+    data = [_med_dict(m) for m in items]
 
-    # Convert to dictionary
-    data = [m.to_dict() for m in items]
-
-    # Low stock filter
     if request.args.get("low_stock") == "1":
         data = [d for d in data if d["low_stock"]]
 
     return jsonify(data)
-
 
 
 # ───── CREATE ─────
@@ -325,7 +333,7 @@ def create_medicine():
             "error": str(e),
             "type": type(e).__name__,
         }), 400
-    return jsonify(m.to_dict()), 201
+    return jsonify(_med_dict(m)), 201
 
 
 # ───── GET ONE ─────
@@ -333,8 +341,8 @@ def create_medicine():
 @role_required()
 def get_medicine(mid):
     m = Medicine.query.get_or_404(mid)
-    d = m.to_dict()
-    d["batches"] = [b.to_dict() for b in m.batches if b.qty > 0]
+    d = _med_dict(m)
+    d["batches"] = [_batch_dict(b, m) for b in m.batches if b.qty > 0]
     return jsonify(d)
 
 
@@ -379,7 +387,7 @@ def update_medicine(mid):
             "error": str(e),
             "type": type(e).__name__,
         }), 400
-    return jsonify(m.to_dict())
+    return jsonify(_med_dict(m))
 
 
 # ───── DELETE ─────
@@ -404,13 +412,14 @@ def delete_medicine(mid):
 @medicines_bp.get("/<int:mid>/batches")
 @role_required()
 def medicine_batches(mid):
+    m = Medicine.query.get_or_404(mid)
     batches = (
         Batch.query
         .filter(Batch.medicine_id == mid, Batch.qty > 0)
         .order_by(Batch.exp_date.asc())
         .all()
     )
-    return jsonify([b.to_dict() for b in batches])
+    return jsonify([_batch_dict(b, m) for b in batches])
 
 
 # ───── ADD BATCH ─────
@@ -430,7 +439,7 @@ def add_batch(mid):
     except Exception as e:
         db.session.rollback()
         return jsonify({"message": "Failed to add batch", "error": str(e)}), 400
-    return jsonify(m.to_dict()), 201
+    return jsonify(_med_dict(m)), 201
 
 
 # ───── UPDATE BATCH ─────
@@ -496,7 +505,7 @@ def update_batch(mid, bid):
     except Exception as e:
         db.session.rollback()
         return jsonify({"message": "Failed to update batch", "error": str(e)}), 400
-    return jsonify(b.to_dict())
+    return jsonify(_batch_dict(b, m))
 
 
 # ───── DELETE BATCH ─────
@@ -532,7 +541,7 @@ def pos_search():
     )
     out = []
     for m in meds:
-        batches = [b.to_dict() for b in m.batches if b.qty > 0]
+        batches = [_batch_dict(b, m) for b in m.batches if b.qty > 0]
         batches.sort(key=lambda b: (b["exp_date"] or "9999"))
-        out.append({**m.to_dict(), "available_batches": batches})
+        out.append({**_med_dict(m), "available_batches": batches})
     return jsonify(out)
